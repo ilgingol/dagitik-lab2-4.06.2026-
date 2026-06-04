@@ -1,0 +1,121 @@
+services:
+
+  # ─────────────────────────────────────────────────────────────
+  # shopwave-db — Catalog, Order, Audit veritabanı.
+  # (LAB-6'dan önce Inventory de buradaydı, artık inventory-db'ye taşındı)
+  # ─────────────────────────────────────────────────────────────
+  db:
+    image: postgres:15
+    container_name: shopwave-db
+    environment:
+      POSTGRES_DB:       shopwave
+      POSTGRES_USER:     shopwave
+      POSTGRES_PASSWORD: shopwave
+    ports:
+      - "5432:5432"
+    volumes:
+      - shopwave-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shopwave -d shopwave"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ─────────────────────────────────────────────────────────────
+  # inventory-db — LAB-6: Inventory'nin kendi ayrı PostgreSQL DB'si.
+  # Bu DB sadece inventory-service tarafından kullanılır.
+  # Farklı port (5433) ile dışarıya açılır.
+  # ─────────────────────────────────────────────────────────────
+  inventory-db:
+    image: postgres:15
+    container_name: shopwave-inventory-db
+    environment:
+      POSTGRES_DB:       inventory
+      POSTGRES_USER:     inventory
+      POSTGRES_PASSWORD: inventory
+    ports:
+      - "5433:5432"
+    volumes:
+      - inventory-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inventory -d inventory"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ─────────────────────────────────────────────────────────────
+  # backend — Monolith (Catalog, Order, Audit).
+  # LAB-6: InventoryService kaldırıldı, InventoryClient (HTTP) eklendi.
+  # ─────────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+    container_name: shopwave-backend
+    depends_on:
+      db:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+    environment:
+      DB_HOST:     db
+      DB_PORT:     5432
+      DB_NAME:     shopwave
+      DB_USER:     shopwave
+      DB_PASSWORD: shopwave
+      SERVER_PORT: 8080
+      # LAB-6: inventory-service bağlantı ayarları
+      INVENTORY_HOST: inventory-service
+      INVENTORY_PORT: 8082
+      INVENTORY_CONNECT_TIMEOUT_MS: 2000
+      INVENTORY_READ_TIMEOUT_MS: 5000
+    ports:
+      - "8081:8080"
+
+  # ─────────────────────────────────────────────────────────────
+  # inventory-service — LAB-6: Ayrılmış stok mikro servisi.
+  # Kendi DB'si, kendi port'u, kendi lifecycle'ı var.
+  #
+  # LAB GÖZLEM NOTU:
+  #   Bu servisi durdurup backend'e sipariş vermeyi dene:
+  #     docker compose stop inventory-service
+  #     curl -X POST http://localhost:8081/api/v1/orders ...
+  #   Beklenen: 503 Service Unavailable
+  #   Sipariş kaydedilmez, stok değişmez → tutarlılık korunur.
+  # ─────────────────────────────────────────────────────────────
+  inventory-service:
+    build:
+      context: ./inventory-service
+    container_name: shopwave-inventory-service
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+    environment:
+      DB_HOST:     inventory-db
+      DB_PORT:     5432
+      DB_NAME:     inventory
+      DB_USER:     inventory
+      DB_PASSWORD: inventory
+      SERVER_PORT: 8082
+    ports:
+      - "8082:8082"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8082/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:8081
+    container_name: shopwave-frontend
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+
+volumes:
+  shopwave-db-data:
+  inventory-db-data:
